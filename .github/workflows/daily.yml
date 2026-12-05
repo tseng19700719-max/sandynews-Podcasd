@@ -1,97 +1,145 @@
 name: 每日晨間財經 Podcast
 
+# 運作方式：
+# 1. 外部排程（cron-job.org）每 15 分鐘觸發一次（mode=cron）：收集工商時報即時新聞，累積到新聞庫
+# 2. 早上 05:15～09:00 之間，若今天的節目還沒產生，就自動產生兩個節目並發布（失敗會在下一次自動重試）
+# 3. 在 Actions 頁面手動按 Run workflow（mode=auto）：立即重新產生兩個節目
+
 on:
   schedule:
-    # GitHub 排程是「盡力而為」，尖峰時段可能延遲或漏跑，所以排 4 個時間互相備援。
-    # 第一個成功後，其餘會自動略過。時間為 UTC：週日～週四 = 台灣時間 週一～週五
-    - cron: "17 21 * * 0-4"   # 台灣 05:17
-    - cron: "47 21 * * 0-4"   # 台灣 05:47
-    - cron: "17 22 * * 0-4"   # 台灣 06:17
-    - cron: "47 22 * * 0-4"   # 台灣 06:47（最後補救）
+    - cron: "7,37 * * * *"     # GitHub 內建排程，當作備援（常延遲，不保證準時）
   workflow_dispatch:
     inputs:
       mode:
-        description: "auto=自動判斷；weekday=平日版；monday=週一週末彙整版"
+        description: "auto=立即產生兩個節目；weekday/monday=指定版本；cron=外部排程用（收集新聞、早上自動產生）"
         default: auto
         type: choice
-        options: [auto, weekday, monday]
+        options: [auto, weekday, monday, cron]
 
 permissions:
   contents: write
   pages: write
   id-token: write
 
-concurrency:
-  group: podcast
-  cancel-in-progress: false
+env:
+  MODE: ${{ github.event_name == 'schedule' && 'schedule' || inputs.mode || 'auto' }}
 
 jobs:
-  build:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: collect
+      cancel-in-progress: false
+    outputs:
+      generate: ${{ steps.plan.outputs.generate }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      - name: 收集工商時報新聞
+        run: python -m podcast.ctee
+
+      - name: 存回新聞庫
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add state/pool.json
+          git diff --cached --quiet && exit 0
+          git commit -q -m "更新新聞庫 $(TZ=Asia/Taipei date '+%F %H:%M')"
+          for i in 1 2 3 4 5; do
+            git pull -q --rebase && git push -q && exit 0
+            sleep $((i * 5))
+          done
+          exit 1
+
+      - id: plan
+        name: 判斷是否產生節目
+        run: python -m podcast.main --plan >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: collect
+    if: needs.collect.outputs.generate == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 50
+    concurrency:
+      group: publish
+      cancel-in-progress: false
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url || steps.deployment2.outputs.page_url }}
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: main            # 取最新版，才看得到前一次排程是否已完成
+          ref: main            # 取最新版：含最新新聞庫，也看得到前一次是否已產生
 
-      - id: check
-        name: 檢查今天是否已產生
-        run: |
-          today=$(TZ=Asia/Taipei date +%F)
-          if [ "${{ github.event_name }}" = "schedule" ] && grep -q "\"$today.mp3\"" state/episodes.json; then
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-            echo "今天（$today）的節目已產生，本次略過"
-          fi
-
-      - if: steps.check.outputs.skip != 'true'
-        uses: actions/setup-python@v6
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           cache: pip
 
-      - if: steps.check.outputs.skip != 'true'
-        run: pip install -r requirements.txt
+      - run: pip install -r requirements.txt
+
+      - id: check
+        name: 再次確認要產生的節目
+        run: python -m podcast.main --plan >> "$GITHUB_OUTPUT"
 
       - id: pages
-        if: steps.check.outputs.skip != 'true'
+        if: steps.check.outputs.generate == 'true'
         uses: actions/configure-pages@v5
 
-      - name: 產生今日節目
-        if: steps.check.outputs.skip != 'true'
+      - name: 產生節目
+        if: steps.check.outputs.generate == 'true'
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           LLM_PROVIDER: ${{ vars.LLM_PROVIDER || 'gemini' }}
           SITE_URL: ${{ steps.pages.outputs.base_url }}
-          MODE: ${{ inputs.mode || 'auto' }}
+          SHOWS: ${{ steps.check.outputs.shows }}
         run: python -m podcast.main
 
-      - if: steps.check.outputs.skip != 'true'
+      - if: steps.check.outputs.generate == 'true'
         uses: actions/upload-pages-artifact@v4
         with:
           path: site
 
       - id: deployment
-        if: steps.check.outputs.skip != 'true'
+        if: steps.check.outputs.generate == 'true'
         continue-on-error: true      # 偶爾會找不到剛上傳的檔案（GitHub 延遲），失敗就等一下重試
         uses: actions/deploy-pages@v4
 
       - name: 等待 60 秒後重試發布
-        if: steps.check.outputs.skip != 'true' && steps.deployment.outcome == 'failure'
+        if: steps.check.outputs.generate == 'true' && steps.deployment.outcome == 'failure'
         run: sleep 60
 
       - id: deployment2
-        if: steps.check.outputs.skip != 'true' && steps.deployment.outcome == 'failure'
+        if: steps.check.outputs.generate == 'true' && steps.deployment.outcome == 'failure'
         uses: actions/deploy-pages@v4
 
       - name: 存回集數紀錄
-        if: steps.check.outputs.skip != 'true'
+        if: steps.check.outputs.generate == 'true'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add state/episodes.json
-          git diff --cached --quiet || git commit -m "新增節目 $(TZ=Asia/Taipei date +%F)"
-          git push
+          git checkout -- state/pool.json 2>/dev/null || true   # 新聞庫由收集工作負責存回
+          git add state/episodes*.json
+          git diff --cached --quiet && exit 0
+          git commit -q -m "新增節目 $(TZ=Asia/Taipei date +%F)"
+          for i in 1 2 3 4 5; do
+            git pull -q --rebase && git push -q && exit 0
+            sleep $((i * 5))
+          done
+          exit 1
+
+      - name: 回報部分失敗
+        if: steps.check.outputs.generate == 'true'
+        run: |
+          if [ -s errors.txt ]; then echo "::error::$(cat errors.txt)"; exit 1; fi

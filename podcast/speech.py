@@ -6,7 +6,6 @@ import logging
 import re
 from pathlib import Path
 
-import config
 
 log = logging.getLogger(__name__)
 DIGIT = dict(zip("0123456789", "零一二三四五六七八九"))
@@ -49,17 +48,17 @@ def normalize(text: str) -> str:
     return re.sub(r"[ \t]+", " ", t).strip()
 
 
-async def _edge(text: str, out: Path) -> None:
+async def _edge(text: str, out: Path, voice: str, rate: str) -> None:
     import edge_tts
-    await edge_tts.Communicate(text, config.TTS_VOICE, rate=config.TTS_RATE).save(str(out))
+    await edge_tts.Communicate(text, voice, rate=rate).save(str(out))
 
 
-def synthesize(script: str, out: Path) -> str:
+def synthesize(script: str, out: Path, voice: str = "zh-TW-HsiaoChenNeural", rate: str = "+8%") -> str:
     """回傳實際使用的語音引擎名稱"""
     text = normalize(script)
     for attempt in range(1, 4):
         try:
-            asyncio.run(_edge(text, out))
+            asyncio.run(_edge(text, out, voice, rate))
             if out.exists() and out.stat().st_size > 50_000:
                 return "edge-tts"
         except Exception as e:  # noqa: BLE001

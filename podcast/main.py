@@ -57,14 +57,18 @@ def has_today(show: dict, now: datetime) -> bool:
 
 
 def plan(now: datetime, mode: str) -> list[str]:
-    """回傳現在需要產生的節目代號。"""
-    if mode in ("cron", "schedule"):
-        start, end = config.GENERATE_WINDOW
-        hm = now.strftime("%H:%M")
-        if not (start <= hm < end):
-            return []
-        return [k for k, s in config.SHOWS.items() if not has_today(s, now)]
-    return list(config.SHOWS)   # 手動執行：立即產生全部
+    """回傳現在需要產生的節目代號。
+
+    auto / cron / schedule（排程與預設）：只在早上時段內、且今天還沒產生的節目才產生；其他時間只收集新聞。
+      → 不論排程每天觸發一次或每 15 分鐘一次都安全，不會重複產生。
+    weekday / monday（手動指定）：立即重新產生兩個節目。
+    """
+    if mode in ("weekday", "monday"):
+        return list(config.SHOWS)
+    start, end = config.GENERATE_WINDOW
+    if not (start <= now.strftime("%H:%M") < end):
+        return []
+    return [k for k, s in config.SHOWS.items() if not has_today(s, now)]
 
 
 def build_candidates(pool: dict[str, dict], show: dict, since: datetime):

@@ -147,6 +147,10 @@ def _gemini(prompt: str) -> str:
             except Exception as e:  # noqa: BLE001
                 last = e
                 msg = str(e)
+                if "spending cap" in msg or "spend cap" in msg:
+                    # 專案的消費上限已達：換模型也沒用，立刻停止，不要空等
+                    raise RuntimeError("Gemini 全部失敗：已達 Google AI Studio 設定的消費上限（spending cap），"
+                                       "請到 https://ai.studio/spend 調高上限") from e
                 if "per day" in msg or "PerDay" in msg:
                     log.error("Gemini %s 今日額度已用完，改用下一個模型", model)
                     break

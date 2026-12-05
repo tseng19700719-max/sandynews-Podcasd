@@ -180,6 +180,10 @@ def run(now: datetime, mode: str, site_url: str, *, only: list[str] | None = Non
         except Exception as e:  # noqa: BLE001  一個節目失敗，另一個照常發布
             log.exception("%s 產生失敗", show["title"])
             errors.append(f"{show['title']}：{e}")
+            # 寫成 GitHub 註解，執行紀錄頁面（與公開 API）直接看得到失敗原因
+            print(f"::error title={show['title']} 產生失敗::{str(e)[:400]}", flush=True)
+            if "spending cap" in str(e):
+                break   # 消費上限是整個專案共用，另一個節目也不用試了
 
     for key, show in config.SHOWS.items():
         d = SITE / show["path"] if show["path"] else SITE
